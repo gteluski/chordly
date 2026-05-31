@@ -1,125 +1,79 @@
 'use client';
 
-import { useState } from 'react';
-import type { Setlist, Song } from '@/lib/types';
+import Link from 'next/link';
 
 interface SetlistCardProps {
-  setlist: Setlist;
-  songs: Array<{ song: Song; setlistSongId: string; orderIndex: number }>;
-  onDelete: () => void;
-  onAddSongs: () => void;
-  onRemoveSong: (setlistSongId: string) => void;
-  onViewSong: (song: Song) => void;
+  setlist: {
+    id: string;
+    name: string;
+    date?: unknown; // Firestore Timestamp, string or Date
+  };
+  songCount: number;
 }
 
-export default function SetlistCard({
-  setlist,
-  songs,
-  onDelete,
-  onAddSongs,
-  onRemoveSong,
-  onViewSong,
-}: SetlistCardProps) {
-  const [expanded, setExpanded] = useState(false);
+export default function SetlistCard({ setlist, songCount }: SetlistCardProps) {
+  const formatDate = (dateValue: unknown) => {
+    if (!dateValue) return 'Data não definida';
+    let d: Date;
+    
+    // Handle Firestore Timestamp
+    if (typeof (dateValue as Record<string, unknown>).toDate === 'function') {
+      d = (dateValue as { toDate: () => Date }).toDate();
+    } else if (dateValue instanceof Date) {
+      d = dateValue;
+    } else if (dateValue && typeof dateValue === 'object' && 'seconds' in dateValue) {
+      // Sometimes it's a plain object representation of Timestamp (e.g. from JSON serialization)
+      d = new Date((dateValue as { seconds: number }).seconds * 1000);
+    } else {
+      d = new Date(String(dateValue));
+    }
+
+    if (isNaN(d.getTime())) return 'Data inválida';
+
+    const formatted = d.toLocaleDateString('pt-BR', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+
+    // Capitalize first letter (e.g. "domingo" -> "Domingo")
+    return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+  };
 
   return (
-    <div className="card overflow-hidden">
-      {/* Header */}
-      <div
-        className="flex items-center justify-between p-4 cursor-pointer"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <div className="flex items-center gap-3">
-          {/* Folder icon */}
+    <Link href={`/setlist/${setlist.id}`} className="block card p-5 hover:scale-[1.01] hover:border-[var(--accent)] active:scale-[0.99] transition-all">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-4 min-w-0">
+          {/* Folder representation */}
           <div
-            className="w-10 h-10 rounded-xl flex items-center justify-center"
-            style={{ background: 'linear-gradient(135deg, #6C63FF22, #8B83FF11)' }}
+            className="w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0"
+            style={{ background: 'linear-gradient(135deg, rgba(108, 99, 255, 0.15) 0%, rgba(139, 131, 255, 0.05) 100%)' }}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
             </svg>
           </div>
-          <div>
-            <h3 className="font-display font-bold" style={{ color: 'var(--foreground)' }}>
+          <div className="min-w-0">
+            <h3 className="font-display font-bold text-lg truncate" style={{ color: 'var(--foreground)' }}>
               {setlist.name}
             </h3>
-            <p className="text-xs" style={{ color: 'var(--muted)' }}>
-              {songs.length} {songs.length === 1 ? 'música' : 'músicas'}
+            <p className="text-sm truncate mt-1" style={{ color: 'var(--muted)' }}>
+              {formatDate(setlist.date)}
             </p>
           </div>
         </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={(e) => { e.stopPropagation(); onDelete(); }}
-            className="btn-ghost !p-1.5 text-red-400 hover:text-red-300"
-            aria-label="Excluir setlist"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2" />
-            </svg>
-          </button>
-          <svg
-            width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-            className={`transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
-            style={{ color: 'var(--muted)' }}
-          >
-            <path d="M6 9l6 6 6-6" />
+        
+        {/* Songs Count Badge */}
+        <div className="flex items-center gap-2 flex-shrink-0">
+          <span className="text-xs font-semibold px-3 py-1.5 rounded-full font-display" style={{ background: 'var(--input-bg)', color: 'var(--accent)' }}>
+            {songCount} {songCount === 1 ? 'música' : 'músicas'}
+          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 18l6-6-6-6" />
           </svg>
         </div>
       </div>
-
-      {/* Expanded content */}
-      {expanded && (
-        <div className="animate-slide-up border-t px-4 pb-4" style={{ borderColor: 'var(--border)' }}>
-          {songs.length === 0 ? (
-            <p className="text-sm py-4 text-center" style={{ color: 'var(--muted)' }}>
-              Nenhuma música adicionada
-            </p>
-          ) : (
-            <div className="space-y-2 pt-3">
-              {songs.sort((a, b) => a.orderIndex - b.orderIndex).map(({ song, setlistSongId }, idx) => (
-                <div
-                  key={setlistSongId}
-                  className="flex items-center gap-3 p-2 rounded-xl transition-colors hover:bg-[var(--surface-hover)] cursor-pointer group"
-                  onClick={() => onViewSong(song)}
-                >
-                  <span className="text-xs font-bold w-6 text-center" style={{ color: 'var(--muted)' }}>
-                    {idx + 1}
-                  </span>
-                  <div className="flex-1 min-w-0">
-                    <span className="text-sm font-medium truncate block" style={{ color: 'var(--foreground)' }}>
-                      {song.title}
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono px-1.5 py-0.5 rounded" style={{ background: 'var(--input-bg)', color: 'var(--accent)' }}>
-                    {song.original_key || '—'}
-                  </span>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); onRemoveSong(setlistSongId); }}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity btn-ghost !p-1"
-                    aria-label="Remover da setlist"
-                  >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                      <path d="M18 6L6 18M6 6l12 12" />
-                    </svg>
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <button
-            onClick={(e) => { e.stopPropagation(); onAddSongs(); }}
-            className="btn-secondary w-full text-sm mt-3 flex items-center justify-center gap-2"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            Adicionar músicas
-          </button>
-        </div>
-      )}
-    </div>
+    </Link>
   );
 }
