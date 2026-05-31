@@ -1,352 +1,341 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
-import { v4 as uuidv4 } from 'uuid';
+import { useState, useEffect, useRef } from 'react';
 import { db } from '@/lib/firebase';
-import { collection, query, where, orderBy, getDocs, doc, setDoc, updateDoc, deleteDoc, getDoc, serverTimestamp } from 'firebase/firestore';
+import { 
+  collection, 
+  query, 
+  where, 
+  orderBy, 
+  onSnapshot, 
+  doc, 
+  setDoc, 
+  serverTimestamp,
+  Timestamp 
+} from 'firebase/firestore';
 import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/Toast';
-import type { Setlist, Song } from '@/lib/types';
+import { v4 as uuidv4 } from 'uuid';
 import SetlistCard from '@/components/SetlistCard';
-import ChordChart from '@/components/ChordChart';
-import Modal from '@/components/Modal';
-import ConfirmDialog from '@/components/ConfirmDialog';
+
+interface SetlistData {
+  id: string;
+  name: string;
+  date?: unknown;
+  observations?: string;
+  createdAt?: unknown;
+}
 
 export default function SetlistPage() {
   const { user } = useAuth();
   const { showToast } = useToast();
-  const [setlists, setSetlists] = useState<Setlist[]>([]);
-  const [setlistSongs, setSetlistSongs] = useState<Record<string, Array<{ song: Song; setlistSongId: string; orderIndex: number }>>>({});
-  const [allSongs, setAllSongs] = useState<Song[]>([]);
+  const [setlists, setSetlists] = useState<SetlistData[]>([]);
+  const [songCounts, setSongCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
 
-  // Modals
-  const [showCreate, setShowCreate] = useState(false);
-  const [newSetlistName, setNewSetlistName] = useState('');
-  const [showAddSongs, setShowAddSongs] = useState<string | null>(null); // setlist id
-  const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
-  const [viewSong, setViewSong] = useState<Song | null>(null);
-  const [searchTerm, setSearchTerm] = useState('');
+  // Modal State
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [dateString, setDateString] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const fetchSetlists = useCallback(async () => {
+  const dateInputRef = useRef<HTMLInputElement>(null);
+
+  // -------------------------------------------------------------
+  // Real-time listener for Setlists
+  // -------------------------------------------------------------
+  useEffect(() => {
     if (!user) return;
-    try {
-      // First fetch all songs for lookup and "add" modal
-      const songsQuery = query(
-        collection(db, 'songs'),
-        where('userId', '==', user.id),
-        orderBy('title')
-      );
-      const songsSnap = await getDocs(songsQuery);
-      const songsList: Song[] = [];
-      songsSnap.forEach((doc) => {
-        const d = doc.data();
-        songsList.push({
-          id: doc.id,
-          user_id: d.userId,
-          title: d.title,
-          artist: d.artist,
-          original_key: d.originalKey,
-          content: d.content,
-          raw_text: d.rawText,
-          created_at: d.createdAt ? (d.createdAt.toDate ? d.createdAt.toDate().toISOString() : d.createdAt) : '',
-          updated_at: d.updatedAt ? (d.updatedAt.toDate ? d.updatedAt.toDate().toISOString() : d.updatedAt) : '',
-        } as Song);
-      });
-      setAllSongs(songsList);
 
-      // Now fetch setlists
-      const setlistsQuery = query(
-        collection(db, 'setlists'),
-        where('userId', '==', user.id),
-        orderBy('createdAt', 'desc')
-      );
-      const setlistsSnap = await getDocs(setlistsQuery);
-      const setlistsList: Setlist[] = [];
-      const songMap: Record<string, Array<{ song: Song; setlistSongId: string; orderIndex: number }>> = {};
+    const setlistsQuery = query(
+      collection(db, 'setlists'),
+      where('userId', '==', user.id),
+      orderBy('createdAt', 'desc')
+    );
 
-      setlistsSnap.forEach((docSnap) => {
-        const d = docSnap.data();
-        const setlistId = docSnap.id;
-        
-        setlistsList.push({
-          id: setlistId,
-          user_id: d.userId,
-          name: d.name,
-          created_at: d.createdAt ? (d.createdAt.toDate ? d.createdAt.toDate().toISOString() : d.createdAt) : '',
+    const unsubscribeSetlists = onSnapshot(
+      setlistsQuery,
+      (snapshot) => {
+        const list: SetlistData[] = [];
+        snapshot.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...docSnap.data() } as SetlistData);
         });
+        setSetlists(list);
+        setLoading(false);
+      },
+      (error) => {
+        console.error('Error listening to setlists:', error);
+        showToast('Erro ao carregar setlists. Tente novamente.', 'error');
+        setLoading(false);
+      }
+    );
 
-        const songsArray = d.songs || [];
-        songMap[setlistId] = songsArray.map((item: { songId: string; orderIndex: number }) => {
-          const songObj = songsList.find(s => s.id === item.songId);
-          return {
-            song: songObj || {
-              id: item.songId,
-              user_id: d.userId,
-              title: 'Música Excluída',
-              artist: '',
-              original_key: '',
-              content: { title: 'Música Excluída', artist: '', key: '', sections: [] },
-              raw_text: '',
-              created_at: '',
-              updated_at: ''
-            },
-            setlistSongId: `${setlistId}::${item.songId}`,
-            orderIndex: item.orderIndex
-          };
-        }).filter((item: { song: Song; setlistSongId: string; orderIndex: number }) => item.song.title !== 'Música Excluída'); // filter out deleted songs if any
-      });
+    // Real-time listener for setlist song counts
+    const songsQuery = query(
+      collection(db, 'setlist_songs'),
+      where('userId', '==', user.id)
+    );
 
-      setSetlists(setlistsList);
-      setSetlistSongs(songMap);
-    } catch (error) {
-      console.error(error);
-      showToast('Erro ao carregar setlists', 'error');
-    }
-    setLoading(false);
+    const unsubscribeSongs = onSnapshot(
+      songsQuery,
+      (snapshot) => {
+        const counts: Record<string, number> = {};
+        snapshot.forEach((doc) => {
+          const data = doc.data();
+          const sid = data.setlistId;
+          if (sid) {
+            counts[sid] = (counts[sid] || 0) + 1;
+          }
+        });
+        setSongCounts(counts);
+      },
+      (error) => {
+        console.error('Error listening to setlist songs:', error);
+      }
+    );
+
+    return () => {
+      unsubscribeSetlists();
+      unsubscribeSongs();
+    };
   }, [user, showToast]);
 
-  useEffect(() => {
-    fetchSetlists();
-  }, [fetchSetlists]);
+  // -------------------------------------------------------------
+  // Actions
+  // -------------------------------------------------------------
+  const handleCalendarClick = () => {
+    if (dateInputRef.current) {
+      if (typeof dateInputRef.current.showPicker === 'function') {
+        dateInputRef.current.showPicker();
+      } else {
+        dateInputRef.current.click();
+      }
+    }
+  };
 
-  const handleCreateSetlist = async () => {
-    if (!user || !newSetlistName.trim()) return;
+  const handleCreateSetlist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) {
+      showToast('Usuário não autenticado.', 'error');
+      return;
+    }
+    if (!name.trim() || !dateString) return;
+
+    setSaving(true);
     try {
-      const id = uuidv4();
-      await setDoc(doc(db, 'setlists', id), {
+      const setlistId = uuidv4();
+      
+      // Parse local date input (YYYY-MM-DD) to date object using UTC noon to prevent timezone offsets
+      const [year, month, day] = dateString.split('-').map(Number);
+      const selectedDate = new Date(year, month - 1, day, 12, 0, 0);
+
+      await setDoc(doc(db, 'setlists', setlistId), {
         userId: user.id,
-        name: newSetlistName.trim(),
+        name: name.trim(),
+        date: Timestamp.fromDate(selectedDate),
+        observations: '',
+        songs: [], // maintain backward compatibility if other places read this
         createdAt: serverTimestamp(),
-        songs: []
+        updatedAt: serverTimestamp()
       });
-      showToast('Setlist criada!', 'success');
-      setNewSetlistName('');
-      setShowCreate(false);
-      fetchSetlists();
+
+      showToast('Setlist criado com sucesso!', 'success');
+      
+      // Reset state and close modal
+      setName('');
+      setDateString('');
+      setIsModalOpen(false);
     } catch (error) {
-      console.error(error);
-      showToast('Erro ao criar setlist', 'error');
+      console.error('Error creating setlist:', error);
+      showToast('Erro ao criar setlist. Tente novamente.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeleteSetlist = async (id: string) => {
-    try {
-      await deleteDoc(doc(db, 'setlists', id));
-      showToast('Setlist excluída', 'success');
-      fetchSetlists();
-    } catch (error) {
-      console.error(error);
-      showToast('Erro ao excluir setlist', 'error');
-    }
+  const getFormattedSelectedDate = () => {
+    if (!dateString) return '';
+    const [year, month, day] = dateString.split('-').map(Number);
+    const d = new Date(year, month - 1, day, 12, 0, 0);
+    const formatted = d.toLocaleDateString('pt-BR', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric'
+    });
+    return `Data: ${formatted}`;
   };
 
-  const handleAddSongToSetlist = async (setlistId: string, songId: string) => {
-    try {
-      const docRef = doc(db, 'setlists', setlistId);
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        const songsArray = data.songs || [];
-        const orderIndex = songsArray.length;
-        
-        // Push the new song reference
-        const updatedSongs = [...songsArray, { songId, orderIndex }];
-        await updateDoc(docRef, { songs: updatedSongs });
-        showToast('Música adicionada!', 'success');
-        fetchSetlists();
-      }
-    } catch (error) {
-      console.error(error);
-      showToast('Erro ao adicionar música', 'error');
-    }
-  };
-
-  const handleRemoveSong = async (setlistSongId: string) => {
-    const [setlistId, songId] = setlistSongId.split('::');
-    try {
-      const docRef = doc(db, 'setlists', setlistId);
-      const setlistSnap = await getDoc(docRef);
-      if (setlistSnap.exists()) {
-        const data = setlistSnap.data();
-        const songsArray = data.songs || [];
-        const updatedSongs = songsArray
-          .filter((s: { songId: string; orderIndex: number }) => s.songId !== songId)
-          .map((s: { songId: string; orderIndex: number }, idx: number) => ({ ...s, orderIndex: idx })); // re-index
-        await updateDoc(docRef, { songs: updatedSongs });
-        fetchSetlists();
-      }
-    } catch (error) {
-      console.error(error);
-      showToast('Erro ao remover música', 'error');
-    }
-  };
-
-  // Song viewer
-  if (viewSong) {
-    return (
-      <div className="page-enter">
-        <ChordChart data={viewSong.content} onClose={() => setViewSong(null)} />
-      </div>
-    );
-  }
-
-  const filteredSongs = allSongs.filter(
-    (s) =>
-      s.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (s.artist && s.artist.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const isFormValid = name.trim() && dateString;
 
   return (
-    <div className="page-enter">
+    <div className="page-enter relative min-h-[70vh]">
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl lg:text-3xl font-display font-black" style={{ color: 'var(--foreground)' }}>
-            Setlists
-          </h1>
-          <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
-            Organize suas músicas para os cultos
-          </p>
-        </div>
-        <button onClick={() => setShowCreate(true)} className="btn-primary flex items-center gap-2 text-sm">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          Nova
-        </button>
+      <div className="mb-8">
+        <h1 className="text-2xl lg:text-3xl font-display font-black" style={{ color: 'var(--foreground)' }}>
+          Setlists
+        </h1>
+        <p className="text-sm mt-1" style={{ color: 'var(--muted)' }}>
+          Organize suas músicas para os cultos
+        </p>
       </div>
 
-      {/* Setlist list */}
+      {/* Setlists Grid */}
       {loading ? (
         <div className="flex items-center justify-center py-20">
           <div className="w-8 h-8 border-2 rounded-full animate-spin" style={{ borderColor: 'var(--border)', borderTopColor: 'var(--accent)' }} />
         </div>
       ) : setlists.length === 0 ? (
-        <div className="text-center py-20">
-          <div className="w-16 h-16 rounded-2xl mx-auto mb-4 flex items-center justify-center" style={{ background: 'var(--input-bg)' }}>
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" style={{ color: 'var(--muted)' }}>
+        <div className="text-center py-20 card p-8 flex flex-col items-center justify-center">
+          <div className="w-16 h-16 rounded-2xl mb-4 flex items-center justify-center" style={{ background: 'var(--input-bg)' }}>
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" strokeWidth="1.5">
               <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
             </svg>
           </div>
           <h3 className="font-display font-bold text-lg mb-1" style={{ color: 'var(--foreground)' }}>
-            Nenhuma setlist ainda
+            Nenhum setlist criado
           </h3>
           <p className="text-sm" style={{ color: 'var(--muted)' }}>
-            Crie sua primeira setlist para organizar as músicas do culto
+            Toque em + para começar.
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-4">
           {setlists.map((setlist) => (
             <SetlistCard
               key={setlist.id}
               setlist={setlist}
-              songs={setlistSongs[setlist.id] || []}
-              onDelete={() => setDeleteConfirm(setlist.id)}
-              onAddSongs={() => setShowAddSongs(setlist.id)}
-              onRemoveSong={handleRemoveSong}
-              onViewSong={(song) => setViewSong(song)}
+              songCount={songCounts[setlist.id] || 0}
             />
           ))}
         </div>
       )}
 
-      {/* Create Setlist Modal */}
-      <Modal isOpen={showCreate} onClose={() => setShowCreate(false)} title="Nova Setlist">
-        <div className="space-y-4">
-          <input
-            type="text"
-            value={newSetlistName}
-            onChange={(e) => setNewSetlistName(e.target.value)}
-            placeholder="Nome da setlist (ex: Culto Domingo)"
-            className="input-field"
-            autoFocus
-            onKeyDown={(e) => e.key === 'Enter' && handleCreateSetlist()}
-          />
-          <div className="flex gap-3 justify-end">
-            <button onClick={() => setShowCreate(false)} className="btn-secondary text-sm">
-              Cancelar
-            </button>
-            <button onClick={handleCreateSetlist} className="btn-primary text-sm">
-              Criar
-            </button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* Add Songs Modal */}
-      <Modal
-        isOpen={!!showAddSongs}
-        onClose={() => { setShowAddSongs(null); setSearchTerm(''); }}
-        title="Adicionar Músicas"
-        maxWidth="32rem"
+      {/* Floating Add Action Button */}
+      <button
+        onClick={() => setIsModalOpen(true)}
+        className="fixed bottom-6 right-6 lg:bottom-8 lg:right-8 w-14 h-14 rounded-full flex items-center justify-center z-40 transition-all duration-200 hover:scale-110 active:scale-95 bg-gradient-to-tr from-indigo-600 to-purple-500 shadow-lg shadow-indigo-500/30 border border-white/10"
+        aria-label="Criar Novo Setlist"
       >
-        <div className="space-y-3">
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por título ou artista..."
-            className="input-field"
-            autoFocus
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      </button>
+
+      {/* Modal / Bottom Sheet */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          {/* Backdrop */}
+          <div 
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setIsModalOpen(false)}
           />
-          <div className="max-h-64 overflow-y-auto space-y-2">
-            {filteredSongs.length === 0 ? (
-              <p className="text-sm text-center py-4" style={{ color: 'var(--muted)' }}>
-                Nenhuma música encontrada. Importe músicas na aba Editar.
-              </p>
-            ) : (
-              filteredSongs.map((song) => {
-                const alreadyAdded = (setlistSongs[showAddSongs!] || []).some(
-                  (s) => s.song.id === song.id
-                );
-                return (
-                  <div
-                    key={song.id}
-                    className={`flex items-center justify-between p-3 rounded-xl transition-colors ${
-                      alreadyAdded ? 'opacity-50' : 'hover:bg-[var(--surface-hover)] cursor-pointer'
-                    }`}
-                    onClick={() => !alreadyAdded && showAddSongs && handleAddSongToSetlist(showAddSongs, song.id)}
+
+          {/* Modal Container */}
+          <div 
+            className="bg-[var(--surface)] border border-[var(--border)] w-full max-w-md rounded-t-3xl sm:rounded-2xl p-6 shadow-2xl z-10 transition-all duration-300 animate-slide-up sm:animate-scale-in"
+            style={{ 
+              maxHeight: '90vh',
+              overflowY: 'auto',
+            }}
+          >
+            <div className="flex items-center justify-between mb-6">
+              <h3 className="font-display font-bold text-xl" style={{ color: 'var(--foreground)' }}>
+                Novo Setlist
+              </h3>
+              <button 
+                onClick={() => setIsModalOpen(false)} 
+                className="btn-ghost !p-1.5"
+                aria-label="Fechar"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <path d="M18 6L6 18M6 6l12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSetlist} className="space-y-5">
+              {/* Name field */}
+              <div>
+                <label className="text-xs font-bold mb-1.5 block tracking-wider uppercase" style={{ color: 'var(--muted)' }}>
+                  Nome do setlist
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Ex: Culto Domingo Manhã"
+                  className="input-field"
+                  autoFocus
+                />
+              </div>
+
+              {/* Date Selector Row */}
+              <div>
+                <label className="text-xs font-bold mb-1.5 block tracking-wider uppercase" style={{ color: 'var(--muted)' }}>
+                  Data do Culto
+                </label>
+                
+                <div className="flex gap-2 items-center">
+                  {/* Fake input trigger calendar */}
+                  <button
+                    type="button"
+                    onClick={handleCalendarClick}
+                    className="btn-secondary !py-3 flex-1 flex items-center justify-between gap-3 text-sm text-left truncate font-medium"
                   >
-                    <div>
-                      <span className="text-sm font-medium" style={{ color: 'var(--foreground)' }}>
-                        {song.title}
-                      </span>
-                      {song.artist && (
-                        <span className="text-xs ml-2" style={{ color: 'var(--muted)' }}>
-                          {song.artist}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-mono px-1.5 py-0.5 rounded" style={{ background: 'var(--input-bg)', color: 'var(--accent)' }}>
-                        {song.original_key || '—'}
-                      </span>
-                      {alreadyAdded && (
-                        <span className="text-[10px] font-bold" style={{ color: 'var(--muted)' }}>
-                          Adicionada
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
+                    <span className={dateString ? 'text-[var(--foreground)]' : 'text-[var(--muted)]'}>
+                      {dateString ? dateString : 'Selecionar data'}
+                    </span>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                      <line x1="16" y1="2" x2="16" y2="6" />
+                      <line x1="8" y1="2" x2="8" y2="6" />
+                      <line x1="3" y1="10" x2="21" y2="10" />
+                    </svg>
+                  </button>
+                  
+                  {/* Hidden Native Date Input */}
+                  <input
+                    type="date"
+                    ref={dateInputRef}
+                    value={dateString}
+                    onChange={(e) => setDateString(e.target.value)}
+                    className="opacity-0 absolute pointer-events-none w-0 h-0"
+                  />
+                </div>
+
+                {/* Formatted Date Display */}
+                {dateString && (
+                  <p className="text-xs font-medium mt-2 capitalize" style={{ color: 'var(--accent)' }}>
+                    {getFormattedSelectedDate()}
+                  </p>
+                )}
+              </div>
+
+              {/* Actions */}
+              <div className="flex gap-3 justify-end pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="btn-secondary text-sm !px-5"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!isFormValid || saving}
+                  className={`btn-primary text-sm !px-5 ${
+                    (!isFormValid || saving) ? 'opacity-40 pointer-events-none' : ''
+                  }`}
+                >
+                  {saving ? 'Criando...' : 'Criar Setlist'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
-      </Modal>
-
-      {/* Delete Confirmation */}
-      <ConfirmDialog
-        isOpen={!!deleteConfirm}
-        onClose={() => setDeleteConfirm(null)}
-        onConfirm={() => deleteConfirm && handleDeleteSetlist(deleteConfirm)}
-        title="Excluir Setlist"
-        message="Tem certeza que deseja excluir esta setlist? As músicas não serão excluídas do seu repertório."
-        confirmLabel="Excluir"
-        danger
-      />
+      )}
     </div>
   );
 }

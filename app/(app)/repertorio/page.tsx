@@ -7,7 +7,7 @@ import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/Toast';
 import type { Song } from '@/lib/types';
 import SongCard from '@/components/SongCard';
-import ChordChart from '@/components/ChordChart';
+import LiveMode from '@/components/LiveMode';
 import ConfirmDialog from '@/components/ConfirmDialog';
 
 export default function RepertorioPage() {
@@ -92,9 +92,11 @@ export default function RepertorioPage() {
 
   if (viewSong) {
     return (
-      <div className="page-enter">
-        <ChordChart data={viewSong.content} onClose={() => setViewSong(null)} />
-      </div>
+      <LiveMode
+        songs={[viewSong]}
+        initialIndex={0}
+        onClose={() => setViewSong(null)}
+      />
     );
   }
 
